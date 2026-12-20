@@ -193,6 +193,10 @@ class RealKataGoEngine(KataGoEngine):
         model_path: str,
         config_path: str,
     ):
+        binary_path = str(Path(binary_path).resolve())
+        model_path = str(Path(model_path).resolve())
+        config_path = str(Path(config_path).resolve())
+
         self.binary_path = binary_path
         self.model_path = model_path
         self.config_path = config_path
@@ -213,6 +217,9 @@ class RealKataGoEngine(KataGoEngine):
             config_path,
         ]
 
+        # Run from the config directory so relative paths in analysis.cfg (e.g. logDir = logs)
+        # always resolve inside katago/ regardless of the caller's working directory.
+        config_dir = str(Path(config_path).parent)
         logger.info("Spawning KataGo process: %s", " ".join(command))
         self._process = subprocess.Popen(
             command,
@@ -221,6 +228,7 @@ class RealKataGoEngine(KataGoEngine):
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,  # Line-buffered
+            cwd=config_dir,
         )
 
         self._query_counter = itertools.count()

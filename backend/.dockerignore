@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+katago/bin/
+katago/models/
+katago/logs/
+tests/custom_sgfs/*
+!tests/custom_sgfs/.gitkeep

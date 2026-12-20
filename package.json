@@ -2,17 +2,18 @@
 	"name": "go-analysis-monorepo",
 	"private": true,
 	"scripts": {
+		"setup": "docker compose build",
+		"dev": "docker compose up --build",
+		"dev:d": "docker compose up --build -d",
+		"down": "docker compose down",
+		"logs": "docker compose logs -f",
+		"test": "docker compose exec backend python tests/test_katago.py && docker compose exec backend python tests/test_worker.py && docker compose exec backend python tests/test_llm.py",
+		"lint": "docker compose exec frontend bun run lint",
+		"db-up": "docker compose up -d db",
+		"db-down": "docker compose stop db",
 		"frontend-i": "cd frontend && bun install",
 		"backend-i": "node scripts/install-backend.js",
-		"postinstall": "bun run frontend-i && bun run backend-i",
-		"db-up": "node scripts/db-up.js",
-		"db-down": "docker stop go-postgres",
-		"backend-dev": "backend/.venv/bin/uvicorn app.main:app --reload --app-dir backend",
 		"frontend-dev": "cd frontend && bun run dev",
-		"dev": "bun db-up && concurrently -n backend,frontend -c blue,green \"bun backend-dev\" \"bun frontend-dev\"",
-		"setup": "bun install && bun db-up && echo '✅ Setup complete — run: bun dev'"
-	},
-	"devDependencies": {
-		"concurrently": "^10.0.5"
+		"backend-dev": "backend/.venv/bin/uvicorn app.main:app --reload --app-dir backend"
 	}
 }
