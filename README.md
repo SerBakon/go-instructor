@@ -20,7 +20,7 @@ explanation for the moves KataGo flagged as significant.
 - FastAPI (Python)
 - Postgres, via SQLAlchemy + Alembic migrations
 - KataGo (analysis engine, run as a local process)
-- Anthropic API (move explanations)
+- Google Gemini API (`gemini-3.8-flash` for move explanations)
 
 **Repo structure** — two independent projects in one repo (not a JS
 monorepo/workspace):
@@ -39,8 +39,8 @@ monorepo/workspace):
 - [Bun](https://bun.sh)
 - Python 3.10+
 - [Docker](https://www.docker.com/) (for local Postgres)
-- A KataGo binary + neural net weights ([katago install guide](https://github.com/lightvector/KataGo))
-- An Anthropic API key
+- A KataGo binary + neural net weights (see [KataGo Setup](#katago-setup-binary--neural-net))
+- A Google Gemini API key
 
 ## Features & Current Status
 
@@ -58,9 +58,18 @@ monorepo/workspace):
   - **CPU-Tuned Engine**: Configured for multi-core CPUs (`numAnalysisThreads = 1`, `numSearchThreadsPerAnalysisThread = 2`, `numEigenThreadsPerModel = 2`, `nnMaxBatchSize = 4`, `maxVisits = 100`) using AVX2 vector instructions and the lightweight `b6c96` neural net (~3.7 MB).
   - **Mock Engine Fallback**: Deterministic `MockKataGoEngine` for offline development, testing, and CI without CPU overhead.
 - [x] **Custom SGF Testing Runner**: Drop custom `.sgf` files into `backend/tests/custom_sgfs/` (gitignored) to run standalone evaluation and view flagged mistake/blunder tables.
-- [ ] **Background Job Orchestration**: Asynchronous worker to analyze uploaded games in the background and persist results to `analysis_results`.
-- [ ] **LLM Teaching Explanations**: Selective explanation pass with Anthropic Claude for flagged moves (mistakes and blunders only).
-- [ ] **Frontend UI**: Next.js interactive Go board viewer, evaluation graphs, and teaching explanation sidebar.
+- [x] **Background Job Orchestration (Phase 4)**: Asynchronous worker (`process_game_analysis`) that executes KataGo evaluations, handles state transitions (`pending` -> `analyzing` -> `completed` / `failed`), and performs idempotent upserts into `analysis_results`.
+  - `POST /games/{id}/analyze`: Trigger or re-run background analysis (202 Accepted).
+  - `GET /games/{id}/analysis`: Retrieve full move-by-move evaluations with verdicts, score leads, losses, and best moves.
+- [x] **LLM Teaching Explanations (Phase 6)**: Google Gemini API (`gemini-3.8-flash`) integration with structured JSON generation.
+  - Strictly called for flagged moves (`mistake` and `blunder` only) to explain why the move was faulty and why the engine's suggested move is better.
+  - Unflagged moves (`good` and `neutral`) remain `None`.
+  - Graceful degradation: API failure or missing keys populate `"There was an error with the LLM response. Please try again later."` without breaking engine evaluations.
+- [ ] **User Authentication & Game Ownership (Phase 7)**:
+  - Add `hashed_password` to `users` table via Alembic migration.
+  - Auth endpoints: `POST /auth/register`, `POST /auth/login`, `GET /auth/me` using JWT and bcrypt.
+  - Multi-tenant game scoping: users can only view, analyze, and delete their own games.
+- [ ] **Frontend UI (Phase 8)**: Next.js 15 interactive Go board viewer, evaluation graphs, auth forms, and teaching explanation sidebar.
 
 ## Setup
 
@@ -74,11 +83,41 @@ This installs frontend dependencies, creates the backend Python virtual
 environment and installs its dependencies, and starts a local Postgres
 container.
 
+### KataGo Setup (Binary & Neural Net)
+
+KataGo requires the engine binary and neural network weights:
+
+1. **KataGo Binary**: We use **KataGo v1.18.1** (CPU/Eigen build with AVX2 instruction support for fast CPU inference). Place the executable in `backend/katago/bin/katago`:
+
+   **Linux (x64)**:
+   ```bash
+   mkdir -p backend/katago/bin
+   curl -L -o /tmp/katago.zip https://github.com/lightvector/KataGo/releases/download/v1.18.1/katago-v1.18.1-eigenavx2-linux-x64.zip
+   unzip -j /tmp/katago.zip katago -d backend/katago/bin/
+   chmod +x backend/katago/bin/katago
+   rm /tmp/katago.zip
+   ```
+
+   **Windows (x64)**:
+   Download [`katago-v1.18.1-eigenavx2-windows-x64.zip`](https://github.com/lightvector/KataGo/releases/download/v1.18.1/katago-v1.18.1-eigenavx2-windows-x64.zip), extract `katago.exe`, and place it in `backend/katago/bin/katago.exe`.
+
+   **macOS / Other**:
+   Install via Homebrew (`brew install katago`) or download the corresponding release build from [KataGo Releases](https://github.com/lightvector/KataGo/releases). If installed via package manager, update `KATAGO_PATH` in `backend/.env`.
+
+2. **Neural Network Model**: We use the lightweight `b6c96` network (`g170-b6c96-s175395328-d26788732`, ~3.7 MB), tuned for CPU-based evaluation. Download and place it at `backend/katago/models/net_b6c96.bin.gz`:
+   ```bash
+   mkdir -p backend/katago/models
+   curl -L -o backend/katago/models/net_b6c96.bin.gz \
+     https://katagoarchive.org/g170/neuralnets/g170-b6c96-s175395328-d26788732.bin.gz
+   ```
+   *(Direct link: [g170-b6c96-s175395328-d26788732.bin.gz](https://katagoarchive.org/g170/neuralnets/g170-b6c96-s175395328-d26788732.bin.gz) from [katagoarchive.org](https://katagoarchive.org/g170/neuralnets/index.html). If binary or model files are missing, the backend gracefully falls back to `MockKataGoEngine` for offline development and testing.)*
+
 Then create `backend/.env` (see `backend/.env.example`):
 
 ```bash
 DATABASE_URL=postgresql://postgres:1234@localhost:5432/go_instructor
-ANTHROPIC_API_KEY=sk-your-key-here
+GEMINI_API_KEY=your-gemini-api-key-here
+GEMINI_MODEL=gemini-3.8-flash
 
 # KataGo settings (optional overrides — default to backend/katago/ paths)
 KATAGO_PATH=katago/bin/katago
@@ -104,11 +143,18 @@ Next.js frontend, all at once, with labeled/colored output.
 
 ## Testing & Analyzing SGFs
 
-Run the backend integration test suite (verifies verdict logic, mock engine, real KataGo engine, and SGF pipeline):
+Run the backend test suites:
 
 ```bash
 cd backend
+# 1. Engine & SGF tests
 .venv/bin/python tests/test_katago.py
+
+# 2. Worker & DB persistence tests
+.venv/bin/python tests/test_worker.py
+
+# 3. LLM explanation & Gemini fallback tests
+.venv/bin/python tests/test_llm.py
 ```
 
 ### Analyzing Custom SGF Files
