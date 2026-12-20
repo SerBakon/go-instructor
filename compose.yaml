@@ -1,0 +1,81 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_DB: ${POSTGRES_DB:-godb}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-godb}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      target: dev
+      args:
+        INSTALL_KATAGO: ${INSTALL_KATAGO:-true}
+        KATAGO_VERSION: ${KATAGO_VERSION:-v1.19.0}
+        KATAGO_USE_AVX2: ${KATAGO_USE_AVX2:-0}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      # Override host-oriented defaults from backend/.env so the container
+      # talks to the `db` service and finds the image-bundled KataGo assets.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-godb}
+      KATAGO_PATH: /opt/katago/bin/katago
+      KATAGO_MODEL_PATH: /opt/katago/models/net_b6c96.bin.gz
+      KATAGO_CONFIG_PATH: /app/katago/analysis.cfg
+      FORCE_MOCK_KATAGO: ${FORCE_MOCK_KATAGO:-false}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - katago_logs:/app/katago/logs
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+      target: dev
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+      HOSTNAME: 0.0.0.0
+      WATCHPACK_POLLING: "true"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+      - frontend_next:/app/.next
+
+volumes:
+  pgdata:
+  katago_logs:
+  frontend_node_modules:
+  frontend_next:

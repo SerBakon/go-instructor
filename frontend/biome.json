@@ -1,14 +1,22 @@
 {
 	"$schema": "https://biomejs.dev/schemas/2.5.14/schema.json",
 	"vcs": {
-		"enabled": true,
-		"clientKind": "git",
-		"useIgnoreFile": true,
-		"root": ".."
+		"enabled": false
 	},
 	"files": {
 		"ignoreUnknown": false,
-		"includes": ["**", "!public"]
+		"includes": [
+			"**",
+			"!public",
+			"!node_modules",
+			"!.next",
+			"!out",
+			"!build",
+			"!coverage",
+			"!.vercel",
+			"!*.tsbuildinfo",
+			"!next-env.d.ts"
+		]
 	},
 	"css": {
 		"parser": {

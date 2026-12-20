@@ -14,9 +14,11 @@ LLM is never asked to evaluate move quality on its own.
 
 ```
 /
-├── frontend/          Next.js + React (Bun, TypeScript, Tailwind, Biome)
-├── backend/           FastAPI (Python), Postgres via SQLAlchemy + Alembic
-├── scripts/           Cross-platform setup scripts (install-backend.js, etc.)
+├── frontend/          Next.js + React (Bun, TypeScript, Tailwind, Biome, Dockerfile)
+├── backend/           FastAPI (Python, Dockerfile, entrypoint.sh), Postgres via SQLAlchemy + Alembic
+├── scripts/           Optional native-dev setup helpers (install-backend.js, db-up.js)
+├── compose.yaml       Primary Docker Compose stack (db, backend, frontend)
+├── .gitattributes     Enforces LF line endings on *.sh scripts (for Windows clones)
 ├── package.json       Root script runner only — NOT a Bun workspace root.
 │                      Do not add a "workspaces" field; frontend and backend
 │                      are installed independently (see below).
@@ -25,56 +27,62 @@ LLM is never asked to evaluate move quality on its own.
 
 There are two independent projects living in one repo, not a JS monorepo.
 `frontend/node_modules` and `frontend/bun.lock` must stay inside `frontend/`
-— do not hoist dependencies to the repo root. `backend/.venv` is a standalone
-Python virtual environment.
+— do not hoist dependencies to the repo root. In Docker, `frontend_node_modules`
+is stored in a named volume and `backend` installs dependencies directly into
+the container image.
 
 Note: `frontend/` may have its own auto-generated `AGENTS.md` (Next.js
 tooling sometimes creates one). That file is scoped to Next.js-specific
 conventions only — do not edit it or treat it as a substitute for this file.
 This root `AGENTS.md` is the source of truth for the project as a whole.
 
-## Setup
+## Setup (Docker — Primary)
+
+Docker Compose is the primary, cross-platform setup and dev workflow. No
+`backend/.env`, host Python venv, or manual KataGo installation is required on
+first boot:
 
 ```bash
-bun i        # from repo root — installs frontend deps AND sets up backend .venv + pip deps via postinstall
+docker compose up --build   # or: bun dev
 ```
 
-Backend only:
+This builds `backend` (Python 3.12-slim-bookworm + cross-arch KataGo Eigen CPU
+compiled from source + `net_b6c96.bin.gz` under `/opt/katago/`), builds
+`frontend` (`oven/bun:1.3.5`), starts Postgres 16 (`db`), automatically runs
+`alembic upgrade head` in `backend/entrypoint.sh`, and starts both dev servers
+with hot reload.
+
+Fast mock-only build (skip compiling KataGo):
 ```bash
-cd backend
-.venv\Scripts\Activate.ps1   # Windows PowerShell
-.venv\Scripts\activate.bat   # Windows cmd.exe
-source .venv/bin/activate    # Mac/Linux, or Git Bash/WSL on Windows
-pip install -r requirements.txt
+INSTALL_KATAGO=false FORCE_MOCK_KATAGO=true docker compose up --build
 ```
 
-Frontend only:
+Optional native host setup (not triggered by `bun install` anymore):
 ```bash
-cd frontend
-bun install
-```
-
-Postgres (local dev):
-```bash
-docker run --name go-postgres -e POSTGRES_PASSWORD=password -e POSTGRES_DB=godb -p 5432:5432 -d postgres
+bun run frontend-i    # cd frontend && bun install
+bun run backend-i     # node scripts/install-backend.js (creates backend/.venv)
 ```
 
 ## Commands
 
-| Task              | Command                                      |
-|-------------------|-----------------------------------------------|
-| Install everything| `bun i` (from repo root)                      |
-| Frontend dev      | `cd frontend && bun run dev`                  |
-| Frontend lint     | `cd frontend && bun run lint`                 |
-| Frontend lint fix | `cd frontend && bun run lint:fix`             |
-| Backend dev       | `cd backend && uvicorn app.main:app --reload` |
-| DB migration      | `cd backend && alembic revision --autogenerate -m "..."` |
-| DB upgrade        | `cd backend && alembic upgrade head`          |
-| Backend KataGo test| `cd backend && .venv/bin/python tests/test_katago.py` |
-| Backend Worker test| `cd backend && .venv/bin/python tests/test_worker.py` |
-| Backend LLM test  | `cd backend && .venv/bin/python tests/test_llm.py`    |
-| All backend tests | `cd backend && .venv/bin/python tests/test_katago.py && .venv/bin/python tests/test_worker.py && .venv/bin/python tests/test_llm.py` |
-| Analyze custom SGF| `cd backend && .venv/bin/python tests/test_katago.py <path/to/game.sgf>` |
+| Task              | Command                                                               |
+|-------------------|-----------------------------------------------------------------------|
+| Build images      | `bun setup` (`docker compose build`)                                  |
+| Start full stack  | `bun dev` (`docker compose up --build`)                               |
+| Start detached    | `bun dev:d` (`docker compose up --build -d`)                          |
+| Stop stack        | `bun down` (`docker compose down`)                                    |
+| Tail logs         | `bun logs` (`docker compose logs -f`)                                 |
+| Frontend lint     | `bun run lint` (`docker compose exec frontend bun run lint`)          |
+| Frontend lint fix | `docker compose exec frontend bun run lint:fix`                       |
+| DB migration      | `docker compose exec backend alembic revision --autogenerate -m "..."`|
+| DB upgrade        | `docker compose exec backend alembic upgrade head`                    |
+| Backend KataGo test| `docker compose exec backend python tests/test_katago.py`            |
+| Backend Worker test| `docker compose exec backend python tests/test_worker.py`            |
+| Backend LLM test  | `docker compose exec backend python tests/test_llm.py`                |
+| All backend tests | `bun run test` (runs KataGo, worker & LLM suites in container)        |
+| Analyze custom SGF| `docker compose exec backend python tests/test_katago.py <path/to/game.sgf>` |
+| Start DB only     | `bun db-up` (`docker compose up -d db`)                               |
+| Stop DB only      | `bun db-down` (`docker compose stop db`)                              |
 
 ## Code style
 
@@ -113,11 +121,14 @@ backend/
 │   └── workers/          Background job logic for full-game analysis
 │       ├── __init__.py
 │       └── analysis_worker.py Full-game analysis pipeline (KataGo pass + selective Gemini explanation pass)
-├── katago/               KataGo engine assets
+├── Dockerfile            Multi-stage Python 3.12 + optional KataGo v1.19.0 Eigen CPU build
+├── .dockerignore
+├── entrypoint.sh         Runs `alembic upgrade head` before starting uvicorn
+├── katago/               KataGo engine assets (Docker builds into /opt/katago/)
 │   ├── analysis.cfg      Hardware-tuned CPU analysis config (2 threads, batch size 4, 100 max visits)
-│   ├── bin/              KataGo executable (gitignored)
-│   ├── models/           Neural network weights (e.g. net_b6c96.bin.gz, gitignored)
-│   └── logs/             KataGo engine runtime logs (gitignored)
+│   ├── bin/              KataGo executable for native runs (gitignored)
+│   ├── models/           Neural network weights for native runs (gitignored)
+│   └── logs/             KataGo engine runtime logs (gitignored; volume-mounted in Docker)
 ├── tests/                Test suite and testing helpers
 │   ├── test_katago.py    Integration tests (verdicts, mock engine, real KataGo, SGF pipeline)
 │   ├── test_worker.py    Worker orchestration and DB persistence tests
@@ -135,7 +146,7 @@ backend/
 ## Current Project Status & Completed Modules
 
 1. **Phase 1: Database & Migrations (Complete)**
-   - PostgreSQL runs via Docker (`go-postgres` container) on port 5432.
+   - PostgreSQL 16 runs via the `db` service in `compose.yaml` (with `pgdata` volume and `alembic upgrade head` run automatically by `backend/entrypoint.sh`; `scripts/db-up.js` remains for optional native runs).
    - Dynamic `.env` parsing in `scripts/db-up.js` and absolute path resolution in `app/config.py`.
    - Models: `User`, `Game`, `Move`, `AnalysisResult`.
    - Cascading deletion verified at Postgres DDL level (`ondelete="CASCADE"`) and SQLAlchemy level (`cascade="all, delete-orphan"`).
@@ -171,7 +182,13 @@ backend/
    - Integrated into `analysis_worker.py` and persisted into `analysis_results.explanation`.
    - Test suite `backend/tests/test_llm.py` passing 100%.
 
-6. **Next Immediate Phase: Phase 7 — User Authentication & Game Ownership (Google OAuth)**
+6. **Dockerization (Complete)**
+   - `compose.yaml`: Orchestrates `db` (`postgres:16-alpine`), `backend` (`backend/Dockerfile`), and `frontend` (`frontend/Dockerfile`) with healthchecks, persistent volumes, and hot reload.
+   - KataGo (`v1.19.0`, Eigen CPU) and `net_b6c96.bin.gz` are compiled/fetched into `/opt/katago/` inside the image so `./backend:/app` bind mounts don't shadow them (`INSTALL_KATAGO=false FORCE_MOCK_KATAGO=true` skips compiling).
+   - `backend/entrypoint.sh` runs `alembic upgrade head` automatically on container boot.
+   - `backend/.env` is loaded optionally (`required: false`); Compose overrides `DATABASE_URL` and `KATAGO_*` inside the container.
+
+7. **Next Immediate Phase: Phase 7 — User Authentication & Game Ownership (Google OAuth)**
    - Complete technical specification and console setup guide documented in `AUTH_PLAN.md`.
    - **Google OAuth Only**: Bypass standard email/password signup to avoid email verification and password resets.
    - **Mandatory Authentication**: Unauthenticated guests are not allowed to upload or analyze games; all games are strictly linked to `user_id = current_user.id`.
@@ -186,7 +203,7 @@ backend/
      - `GET /games` requires auth and filters to list only the logged-in user's games.
      - `GET /games/{id}`, `DELETE /games/{id}`, and `POST /games/{id}/analyze` verify that `game.user_id == current_user.id` (prevent cross-user access/modification).
 
-7. **Subsequent Phases**:
+8. **Subsequent Phases**:
    - **Phase 8: Frontend Consumption Contract**: Validate Next.js API client models and auth headers.
    - **Phase 9: Frontend UI**: Next.js 15 UI with auth forms, SGF file uploader, interactive Go board viewer, winrate graph timeline, and teaching explanation sidebar.
 
@@ -219,18 +236,25 @@ backend/
 ## When adding dependencies
 
 - Frontend: `cd frontend && bun add <pkg>` — never install into the repo root.
-- Backend: install into the activated .venv, then re-run
-  `pip freeze > requirements.txt` from `backend/` so it stays in sync.
+  Rebuild the container afterwards (`docker compose build frontend`).
+- Backend: install into the activated `.venv` (or container), re-run
+  `pip freeze > requirements.txt` from `backend/` so it stays in sync, then
+  rebuild the container (`docker compose build backend`).
 
 ## Testing changes
 
 Before declaring a task done:
-- Frontend: `bun run lint` passes, `bun run dev` boots without errors.
-- Backend: `uvicorn app.main:app --reload` boots, relevant endpoint(s)
-  manually verified via `/docs` (FastAPI's Swagger UI) or a quick curl.
+- Frontend: `docker compose exec frontend bun run lint` (or `bun run lint`)
+  passes, and the `frontend` service boots without errors on `:3000`.
+- Backend: `backend` service boots without errors on `:8000`, `/health`
+  responds OK, and relevant endpoint(s) are verified via `/docs` or `curl`.
 - Run the full backend test suite:
   ```bash
-  cd backend && .venv/bin/python tests/test_katago.py && .venv/bin/python tests/test_worker.py && .venv/bin/python tests/test_llm.py
+  bun run test
+  # Or explicitly:
+  docker compose exec backend python tests/test_katago.py \
+    && docker compose exec backend python tests/test_worker.py \
+    && docker compose exec backend python tests/test_llm.py
   ```
   All tests must pass. When adding new engine, auth, or analysis capabilities, add
   corresponding unit/integration tests to `backend/tests/`.
